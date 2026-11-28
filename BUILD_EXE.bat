@@ -38,7 +38,13 @@ echo.
 echo Checking project and importing assets...
 "%GODOT_EXE%" --headless --editor --path "%PROJECT_DIR%" --quit
 if errorlevel 1 (
-  echo Project import or validation failed.
+  echo Project import failed.
+  pause
+  exit /b 1
+)
+"%GODOT_EXE%" --headless --path "%PROJECT_DIR%" --check-only --script res://scripts/game.gd
+if errorlevel 1 (
+  echo GDScript validation failed. Fix the errors above before exporting.
   pause
   exit /b 1
 )
