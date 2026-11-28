@@ -316,7 +316,7 @@ func _chain_bolt(first: int, jump_range: float) -> void:
         if jump > 0:
             effects.append({"type":"chain","a":previous_pos,"b":target_pos,"life":0.22,"max":0.22})
         used_ids.append(current_id)
-        var chain_damage := 12 + weapons.chain * 5 if jump == 0 else 10 + weapons.chain * 4
+        var chain_damage: float = float(12 + weapons.chain * 5) if jump == 0 else float(10 + weapons.chain * 4)
         _damage_enemy(current_index, chain_damage, false)
         previous_pos = target_pos
         if jump + 1 >= max_jumps:
