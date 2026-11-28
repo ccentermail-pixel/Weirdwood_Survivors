@@ -1,0 +1,78 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - fix/gameplay-and-windows-build
+    paths:
+      - "**.gd"
+      - "**.tscn"
+      - "**.godot"
+      - "assets/**"
+      - "export_presets.cfg"
+      - ".github/workflows/windows-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+
+      - name: Install Godot 4.7.2 and Windows export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="4.7.2-stable"
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          curl -L --fail --retry 3 "https://github.com/godotengine/godot/releases/download/${VERSION}/Godot_v${VERSION}_linux.x86_64.zip" -o "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          GODOT_BIN="$(find "$RUNNER_TEMP/godot" -maxdepth 2 -type f -name 'Godot_v*_linux.x86_64' | head -n 1)"
+          test -n "$GODOT_BIN"
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          curl -L --fail --retry 3 "https://github.com/godotengine/godot/releases/download/${VERSION}/Godot_v${VERSION}_export_templates.tpz" -o "$RUNNER_TEMP/godot/templates.tpz"
+          unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
+          cp -a "$RUNNER_TEMP/godot/templates/templates/." "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+
+      - name: Import and validate project
+        run: |
+          set -e
+          "$GODOT_BIN" --headless --editor --path . --quit
+          "$GODOT_BIN" --headless --path . --check-only --script res://scripts/game.gd
+
+      - name: Export Windows executable
+        run: |
+          mkdir -p build
+          "$GODOT_BIN" --headless --path . --export-release "Windows Desktop" build/WeirdwoodSurvivors.exe
+          test -s build/WeirdwoodSurvivors.exe
+
+      - name: Package Windows game
+        run: |
+          mkdir -p release
+          cp build/WeirdwoodSurvivors.exe release/
+          cat > release/README.txt <<'EOF'
+          WEIRDWOOD SURVIVORS
+          Windows 10/11, 64-bit
+
+          Double-click WeirdwoodSurvivors.exe to play.
+          The game data is embedded in the executable.
+          No Godot editor or separate PCK file is required.
+          EOF
+          cd release
+          zip -9 ../WeirdwoodSurvivors-Windows.zip WeirdwoodSurvivors.exe README.txt
+
+      - name: Upload downloadable Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeirdwoodSurvivors-Windows
+          path: |
+            build/WeirdwoodSurvivors.exe
+            WeirdwoodSurvivors-Windows.zip
+          if-no-files-found: error
+          retention-days: 30
