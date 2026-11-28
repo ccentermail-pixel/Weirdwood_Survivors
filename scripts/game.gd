@@ -46,6 +46,9 @@ var title_font: Font
 var body_font: Font
 var shop_message := "The Shack keeper has new stock."
 var hit_flash := 0.0
+var next_enemy_id := 1
+var pending_levelups := 0
+var levelup_open := false
 
 func _ready() -> void:
     randomize()
@@ -145,6 +148,9 @@ func _show_controls() -> void:
     _button(p,"BACK",Vector2(235,390),Vector2(250,52),_show_title)
 
 func _start_game() -> void:
+    get_tree().paused = false
+    pending_levelups = 0
+    levelup_open = false
     mode = Mode.PLAY; player_pos = VIEW/2; player_hp = 100; player_xp = 0; xp_need = 35
     elapsed = 0; spawn_clock = 0; attack_clock = 0; enemies.clear(); drops.clear(); effects.clear(); projectiles.clear()
     _show_hud()
@@ -199,21 +205,27 @@ func _spawn_enemy() -> void:
         _: pos=Vector2(20,randf_range(120,VIEW.y-20))
     var kind := randi_range(0,4)
     var hp := (24.0 + night*5.5) * (1.0 + kind*0.28)
-    enemies.append({"pos":pos,"hp":hp,"max_hp":hp,"speed":randf_range(48,75)+night*2.4,"kind":kind,"hit":0.0,"phase":randf()*TAU,"attack":0.0})
+    enemies.append({"id":next_enemy_id,"pos":pos,"hp":hp,"max_hp":hp,"speed":randf_range(48,75)+night*2.4,"kind":kind,"hit":0.0,"phase":randf()*TAU,"attack":0.0,"freeze":0.0,"stun":0.0,"thorn":0.0})
+    next_enemy_id += 1
 
 func _update_enemies(delta: float) -> void:
     for i in range(enemies.size()-1,-1,-1):
-        var e: Dictionary = enemies[i]; e.hit=maxf(0,float(e.hit)-delta)
-        var to_player: Vector2 = player_pos-e.pos; var dist := to_player.length()
-        if dist > 1:
-            var slow := 0.35 if float(e.get("freeze",0))>0 else 1.0
-            e.pos += to_player.normalized()*float(e.speed)*slow*delta
-        e.freeze=maxf(0,float(e.get("freeze",0))-delta)
-        e.stun=maxf(0,float(e.get("stun",0))-delta)
-        if dist < 42 and float(e.attack)<=0:
-            player_hp -= 7 + night*0.5; e.attack=0.7; hit_flash=0.18
-        e.attack=maxf(0,float(e.attack)-delta)
-        enemies[i]=e
+        var e: Dictionary = enemies[i]
+        e.hit = maxf(0.0, float(e.hit) - delta)
+        e.freeze = maxf(0.0, float(e.get("freeze", 0.0)) - delta)
+        e.stun = maxf(0.0, float(e.get("stun", 0.0)) - delta)
+        var to_player: Vector2 = player_pos - e.pos
+        var dist := to_player.length()
+        # Stunned enemies cannot move or deal contact damage until the timer expires.
+        if dist > 1.0 and float(e.stun) <= 0.0:
+            var slow := 0.35 if float(e.freeze) > 0.0 else 1.0
+            e.pos += to_player / dist * float(e.speed) * slow * delta
+        if dist < 42.0 and float(e.stun) <= 0.0 and float(e.attack) <= 0.0:
+            player_hp -= 7.0 + night * 0.5
+            e.attack = 0.7
+            hit_flash = 0.18
+        e.attack = maxf(0.0, float(e.attack) - delta)
+        enemies[i] = e
 
 func _update_drops(delta: float) -> void:
     var pull_range := 105.0 + radius_level*34.0
@@ -246,8 +258,10 @@ func _update_combat(delta: float) -> void:
         var remove: bool = b.life<=0
         for j in range(enemies.size()-1,-1,-1):
             if b.pos.distance_to(enemies[j].pos) < 25:
-                _damage_enemy(j,float(b.damage),false)
-                if weapons.journal>1 and j < enemies.size(): enemies[j].freeze = 0.35 + weapons.journal*0.12
+                # Apply status effects before damage: lethal hits remove the array entry.
+                if weapons.journal > 1:
+                    enemies[j].freeze = 0.35 + weapons.journal * 0.12
+                _damage_enemy(j, float(b.damage), false)
                 if weapons.blast>1: _area_blast(b.pos,72+radius_level*18,20+damage_level*3)
                 remove=true; break
         if remove: projectiles.remove_at(i)
@@ -282,21 +296,44 @@ func _choose_target() -> int:
     return best
 
 func _chain_bolt(first: int, jump_range: float) -> void:
-    if first<0 or first>=enemies.size(): return
-    var origin: Vector2 = enemies[first].pos
-    _damage_enemy(first,12+weapons.chain*5,false)
-    var remaining: int = weapons.chain-1
-    var used: Array[int]=[first]
-    while remaining>0:
-        var nearest := -1; var best := (150.0+jump_range*40.0)**2
+    if first < 0 or first >= enemies.size():
+        return
+    # Track stable enemy IDs, not array indexes: lethal jumps remove entries and
+    # shift every later index in the enemies array.
+    var current_id := int(enemies[first].id)
+    var used_ids: Array[int] = []
+    var previous_pos: Vector2 = enemies[first].pos
+    var max_jumps := mini(weapons.chain, enemies.size())
+    for jump in range(max_jumps):
+        var current_index := -1
         for i in range(enemies.size()):
-            if used.has(i): continue
-            var ds := origin.distance_squared_to(enemies[i].pos)
-            if ds<best: best=ds; nearest=i
-        if nearest<0: break
-        var end: Vector2=enemies[nearest].pos
-        effects.append({"type":"chain","a":origin,"b":end,"life":0.22,"max":0.22})
-        _damage_enemy(nearest,10+weapons.chain*4,false); used.append(nearest); origin=end; remaining-=1
+            if int(enemies[i].id) == current_id:
+                current_index = i
+                break
+        if current_index < 0:
+            break
+        var target_pos: Vector2 = enemies[current_index].pos
+        if jump > 0:
+            effects.append({"type":"chain","a":previous_pos,"b":target_pos,"life":0.22,"max":0.22})
+        used_ids.append(current_id)
+        var chain_damage := 12 + weapons.chain * 5 if jump == 0 else 10 + weapons.chain * 4
+        _damage_enemy(current_index, chain_damage, false)
+        previous_pos = target_pos
+        if jump + 1 >= max_jumps:
+            break
+        var nearest := -1
+        var best := (150.0 + jump_range * 40.0) ** 2
+        for i in range(enemies.size()):
+            var candidate_id := int(enemies[i].id)
+            if used_ids.has(candidate_id):
+                continue
+            var distance_squared := previous_pos.distance_squared_to(enemies[i].pos)
+            if distance_squared < best:
+                best = distance_squared
+                nearest = i
+        if nearest < 0:
+            break
+        current_id = int(enemies[nearest].id)
 
 func _area_blast(at: Vector2, radius: float, damage: float) -> void:
     effects.append({"type":"blast","pos":at,"radius":radius,"life":0.38,"max":0.38})
@@ -339,14 +376,21 @@ func _update_effects(delta: float) -> void:
         if effects[i].life<=0: effects.remove_at(i)
 
 func _level_up() -> void:
-    # Level-up choice is presented as a short in-run field-note pop-up.
-    get_tree().paused=true
-    var overlay := ColorRect.new(); overlay.color=Color(0,0,0,0.55); overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); ui_root.add_child(overlay)
-    var p := _panel(ui_root,Rect2(390,210,500,300),Color("#171d18",0.98))
-    _label(p,"A NEW FIELD NOTE",Vector2(25,22),Vector2(450,48),31,Color("#e7c77f"),true)
-    _button(p,"JOURNAL DAMAGE +",Vector2(75,100),Vector2(350,45),_pick_damage)
-    _button(p,"AREA RADIUS +",Vector2(75,160),Vector2(350,45),_pick_radius)
-    _button(p,"QUICKER FOOTWORK +",Vector2(75,220),Vector2(350,45),_pick_speed)
+    # Queue additional level-ups so several XP thresholds never stack dialogs.
+    if levelup_open:
+        pending_levelups += 1
+        return
+    levelup_open = true
+    get_tree().paused = true
+    var overlay := ColorRect.new()
+    overlay.color = Color(0, 0, 0, 0.55)
+    overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    ui_root.add_child(overlay)
+    var p := _panel(ui_root, Rect2(390, 210, 500, 300), Color("#171d18", 0.98))
+    _label(p, "A NEW FIELD NOTE", Vector2(25, 22), Vector2(450, 48), 31, Color("#e7c77f"), true)
+    _button(p, "JOURNAL DAMAGE +", Vector2(75, 100), Vector2(350, 45), _pick_damage)
+    _button(p, "AREA RADIUS +", Vector2(75, 160), Vector2(350, 45), _pick_radius)
+    _button(p, "QUICKER FOOTWORK +", Vector2(75, 220), Vector2(350, 45), _pick_speed)
 
 func _pick_damage() -> void:
     damage_level += 1
@@ -361,11 +405,18 @@ func _pick_speed() -> void:
     _close_levelup()
 
 func _close_levelup() -> void:
-    get_tree().paused=false
-    for c in ui_root.get_children():
-        if c is Panel and c.size==Vector2(500,300): c.queue_free()
-        elif c is ColorRect and c.color.a>0.5: c.queue_free()
-    _show_hud()
+    get_tree().paused = false
+    levelup_open = false
+    for child in ui_root.get_children():
+        if child is Panel and child.size == Vector2(500, 300):
+            child.queue_free()
+        elif child is ColorRect and child.color.a > 0.5:
+            child.queue_free()
+    if pending_levelups > 0:
+        pending_levelups -= 1
+        _level_up()
+    else:
+        _show_hud()
 
 func _open_shop() -> void:
     if mode==Mode.SHOP: return
@@ -436,8 +487,16 @@ func _game_over() -> void:
     _button(p,"TRY AGAIN",Vector2(135,220),Vector2(270,55),_reset_run)
 
 func _reset_run() -> void:
-    night=1; coins=0; radius_level=0; damage_level=0; speed_level=0
-    weapons={"journal":1,"blast":1,"fire":1,"shock":1,"chain":1}
+    get_tree().paused = false
+    pending_levelups = 0
+    levelup_open = false
+    night = 1
+    night_length = 65.0
+    coins = 0
+    radius_level = 0
+    damage_level = 0
+    speed_level = 0
+    weapons = {"journal":1,"blast":1,"fire":1,"shock":1,"chain":1}
     _show_title()
 
 func _draw() -> void:
