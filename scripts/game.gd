@@ -361,10 +361,19 @@ func _update_fire(delta: float) -> void:
     if weapons.fire > 1 and fire_clock <= 0.0:
         fire_clock = maxf(0.75, 2.8 - weapons.fire * 0.22)
         var flame_radius := 42.0 + radius_level * 13.0
-        effects.append({"type":"fire","pos":player_pos-player_dir*22,"radius":flame_radius,"life":1.25,"max":1.25})
-        for i in range(enemies.size()-1,-1,-1):
-            if enemies[i].pos.distance_to(player_pos-player_dir*22) <= flame_radius:
-                _damage_enemy(i, 9.0 + weapons.fire*4.0, false)
+        effects.append({"type":"fire","pos":player_pos-player_dir*22,"radius":flame_radius,"life":1.25,"max":1.25,"tick":0.0})
+    # Fire patches now deal repeated damage for their full visual lifetime.
+    for fx_index in range(effects.size()-1,-1,-1):
+        if effects[fx_index].type != "fire":
+            continue
+        var fire_patch: Dictionary = effects[fx_index]
+        fire_patch.tick = float(fire_patch.get("tick", 0.0)) - delta
+        if float(fire_patch.tick) <= 0.0:
+            fire_patch.tick = 0.35
+            for enemy_index in range(enemies.size()-1,-1,-1):
+                if enemies[enemy_index].pos.distance_to(fire_patch.pos) <= float(fire_patch.radius):
+                    _damage_enemy(enemy_index, 9.0 + weapons.fire*4.0, false)
+        effects[fx_index] = fire_patch
 
 func _update_effects(delta: float) -> void:
     for i in range(corpses.size()-1,-1,-1):
